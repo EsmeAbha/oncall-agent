@@ -16,6 +16,22 @@ import httpx
 SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
 REVISION = "deployment.kubernetes.io/revision"
 
+# The per-service PromQL the bot uses, in one place. LiveSources builds its facts from these,
+# and the MCP server allows exactly these (and nothing else) in query_metric.
+_POD = 'namespace="{namespace}",pod=~"{deployment}-.*"'
+PROMQL = {
+    "error_ratio": "slo:request_errors:ratio_rate5m",
+    "p95_latency": "slo:request_latency_seconds:p95_5m",
+    "restarts_15m": "sum(increase(kube_pod_container_status_restarts_total{{" + _POD + "}}[15m]))",
+    "cpu_throttle": "sum(rate(container_cpu_cfs_throttled_periods_total{{" + _POD + "}}[5m])) / "
+                    "clamp_min(sum(rate(container_cpu_cfs_periods_total{{" + _POD + "}}[5m])), 1)",
+}
+
+
+def promql(name: str, svc: dict) -> str:
+    """A named query filled in with the service's namespace and deployment from services.yaml."""
+    return PROMQL[name].format(namespace=svc["namespace"], deployment=svc["deployment"])
+
 
 class SourceError(Exception):
     pass
@@ -37,6 +53,16 @@ class Prometheus:
     def scalar(self, promql: str) -> float | None:
         rows = self.query(promql)
         return rows[0]["value"] if rows else None
+
+    def query_range(self, promql: str, start: float, end: float, step_s: int) -> list[dict[str, Any]]:
+        r = self._client.get(f"{self._url}/api/v1/query_range",
+                             params={"query": promql, "start": start, "end": end, "step": step_s})
+        r.raise_for_status()
+        body = r.json()
+        if body.get("status") != "success":
+            raise SourceError(body.get("error", "query failed"))
+        return [{"labels": s["metric"], "values": [(float(t), float(v)) for t, v in s["values"]]}
+                for s in body["data"]["result"]]
 
 
 class Kube:
@@ -72,6 +98,10 @@ class Kube:
         return [{"reason": e.get("reason"), "message": e.get("message", "")[:200], "count": e.get("count", 1),
                  "object": e["involvedObject"].get("name")}
                 for e in items if e["involvedObject"].get("name", "").startswith(prefix)]
+
+    def pods(self, ns: str, prefix: str) -> list[dict[str, Any]]:
+        items = self._get(f"/api/v1/namespaces/{ns}/pods")["items"]
+        return [p for p in items if p["metadata"].get("name", "").startswith(prefix)]
 
     # --- writes; only the remediator calls these, and RBAC limits them to allowlisted namespaces ---
     def patch(self, path: str, body: Any, content_type: str) -> dict[str, Any]:
@@ -112,13 +142,13 @@ class LiveSources:
         return self._kube
 
     def error_ratio(self, svc):
-        return self.prom.scalar("slo:request_errors:ratio_rate5m")
+        return self.prom.scalar(promql("error_ratio", svc))
 
     def error_ratio_1h_ago(self, svc):
-        return self.prom.scalar("slo:request_errors:ratio_rate5m offset 1h")
+        return self.prom.scalar(promql("error_ratio", svc) + " offset 1h")
 
     def p95_latency(self, svc):
-        return self.prom.scalar("slo:request_latency_seconds:p95_5m")
+        return self.prom.scalar(promql("p95_latency", svc))
 
     def rollout(self, svc):
         rss = self.kube.replicasets(svc["namespace"], svc["deployment"])
@@ -135,14 +165,10 @@ class LiveSources:
         return self.kube.warning_events(svc["namespace"], svc["deployment"])
 
     def restarts_15m(self, svc):
-        return self.prom.scalar(
-            f'sum(increase(kube_pod_container_status_restarts_total{{namespace="{svc["namespace"]}",'
-            f'pod=~"{svc["deployment"]}-.*"}}[15m]))') or 0.0
+        return self.prom.scalar(promql("restarts_15m", svc)) or 0.0
 
     def cpu_throttle(self, svc):
-        sel = f'namespace="{svc["namespace"]}",pod=~"{svc["deployment"]}-.*"'
-        return self.prom.scalar(f"sum(rate(container_cpu_cfs_throttled_periods_total{{{sel}}}[5m])) / "
-                                f"clamp_min(sum(rate(container_cpu_cfs_periods_total{{{sel}}}[5m])), 1)")
+        return self.prom.scalar(promql("cpu_throttle", svc))
 
     def probes_down(self, svc):
         deps = svc.get("dependencies", [])

@@ -16,13 +16,12 @@ import socket
 import time
 
 import httpx
-import yaml
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import PlainTextResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
 from .diagnose import collect, diagnose
-from .incidents import Incident, Incidents, postmortem, report, summarize
+from .incidents import Incident, Incidents, load_catalog, postmortem, report, summarize
 from .remediate import LeaseLock, LocalLock, Policy, Remediator
 from .sources import Kube, LiveSources, Prometheus
 
@@ -34,11 +33,6 @@ ACTIONS = Counter("oncall_agent_remediations_total", "Remediation outcomes", ["a
 TRIAGE_SECONDS = Histogram("oncall_agent_triage_seconds", "Alert received -> report posted",
                            buckets=(0.5, 1, 2, 5, 10, 30))
 SOURCE_ERRORS = Counter("oncall_agent_evidence_errors_total", "Evidence that could not be collected", ["fact"])
-
-
-def load_catalog() -> dict:
-    with open(os.environ.get("SERVICE_CATALOG", "services.yaml"), encoding="utf-8") as f:
-        return yaml.safe_load(f)["services"]
 
 
 def build_runtime():
