@@ -1,0 +1,15 @@
+# Gitleaks config: all the default rules, plus one narrow allow-list.
+#
+# tests/test_mcp_server.py feeds FAKE credentials (AKIAABCDEFGHIJKLMNOP, hunter2, ...) to the
+# MCP server to prove it redacts them. AKIAABCDEFGHIJKLMNOP is a made-up placeholder, not a
+# real AWS key. Only that exact string, and only in that one test file, is allowed; any other
+# secret in that file, or this string anywhere else, is still reported.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake AWS access key used by the MCP redaction test"
+condition = "AND"
+paths = ['''^tests/test_mcp_server\.py$''']
+regexTarget = "secret"
+regexes = ['''^AKIAABCDEFGHIJKLMNOP$''']
