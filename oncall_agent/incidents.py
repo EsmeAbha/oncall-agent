@@ -6,6 +6,7 @@ only a new alert or a status change adds to an incident's timeline.
 """
 from __future__ import annotations
 
+import os
 import re
 import threading
 import uuid
@@ -13,7 +14,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+import yaml
+
 from .diagnose import Diagnosis
+
+
+def load_catalog() -> dict:
+    """services.yaml: the services the bot knows, their namespace, deployment, alerts and dependencies."""
+    with open(os.environ.get("SERVICE_CATALOG", "services.yaml"), encoding="utf-8") as f:
+        return yaml.safe_load(f)["services"]
 
 
 def now_iso() -> str:

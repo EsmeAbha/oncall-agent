@@ -1,5 +1,5 @@
 """An in-memory Kubernetes API good enough for remediation: deployments, ReplicaSets, scale, Leases.
-Used by the tests and by the incident-replay evals."""
+Pods and events are readable too, for the MCP server's tests. Used by the tests and the incident-replay evals."""
 from __future__ import annotations
 
 import copy
@@ -23,6 +23,16 @@ class FakeCluster:
                            "spec": {"replicas": replicas,
                                     "template": copy.deepcopy(self.replicasets[-1]["spec"]["template"])}}
         self.deployment["spec"]["template"]["metadata"]["labels"].pop("pod-template-hash")
+        self.pods = [self.pod(f"{name}-h{len(images)}-{i}", images[-1]) for i in range(replicas)]
+        self.events: list[dict[str, Any]] = []
+
+    @staticmethod
+    def pod(name: str, image: str, restarts: int = 0, env: list | None = None) -> dict[str, Any]:
+        return {"metadata": {"name": name, "creationTimestamp": "2026-10-27T10:00:00Z"},
+                "spec": {"nodeName": "node-1", "containers": [{"name": "app", "image": image, "env": env or []}]},
+                "status": {"phase": "Running",
+                           "containerStatuses": [{"name": "app", "ready": True, "restartCount": restarts,
+                                                  "state": {"running": {}}}]}}
 
     def _rs(self, rev: int, image: str) -> dict[str, Any]:
         return {"metadata": {"name": f"{self.name}-{rev:04x}", "creationTimestamp": "2026-10-27T10:00:00Z",
@@ -40,6 +50,10 @@ class FakeCluster:
         self.calls.append((method, path))
         apps = f"/apis/apps/v1/namespaces/{self.ns}"
         leases = "/apis/coordination.k8s.io/v1/namespaces/"
+        if method == "GET" and path == f"/api/v1/namespaces/{self.ns}/pods":
+            return httpx.Response(200, json={"items": self.pods})
+        if method == "GET" and path == f"/api/v1/namespaces/{self.ns}/events":
+            return httpx.Response(200, json={"items": self.events})
         if method == "GET" and path == f"{apps}/replicasets":
             return httpx.Response(200, json={"items": self.replicasets})
         if path == f"{apps}/deployments/{self.name}":
